@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import nullcontext
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
@@ -20,7 +20,7 @@ from auntie_sounds.models import (
     Titles,
 )
 from music_assistant_models.enums import MediaType, QueueOption, StreamType
-from music_assistant_models.errors import MediaNotFoundError
+from music_assistant_models.errors import MediaNotFoundError, UnplayableMediaError
 from music_assistant_models.media_items import ItemMapping
 from music_assistant_models.media_items import PodcastEpisode as MAPodcastEpisode
 from music_assistant_models.streamdetails import StreamDetails
@@ -42,6 +42,8 @@ REWIND_URL = f"{BASE_URL}bbc_radio_one-audio%3d320000.m3u8"
 LIVE_URL = f"{BASE_URL}bbc_radio_one-audio%3d320000.norewind.m3u8"
 WINDOW_START = datetime(2026, 9, 24, 5, 0, tzinfo=UTC).timestamp()
 PROGRAMME = LiveProgrammeId("bbc_radio_one", "m0031hzl", 1790229600, 1790242200)
+# A programme image, as the library gives it with its size filled in
+IMAGE_URL = "https://ichef.bbci.co.uk/images/ic/320x320/p0j8z1z2.jpg"
 
 
 def _playlist(first_sequence: int, count: int, ended: bool = False) -> str:
@@ -282,14 +284,73 @@ class TestLiveProgrammeConversion:
         assert episode.podcast.name == "Radio 1"
 
     async def test_future_programme_is_not_playable(self, provider: BBCSoundsProvider) -> None:
-        """Test a programme that has not started yet is left out, as before."""
+        """Test a programme that has not started is an episode that can't be played or opened."""
         now = datetime.now(tz=UTC)
         item = _schedule_item(now + timedelta(hours=1), now + timedelta(hours=2))
-        assert await provider.adaptor.new_object(item) is None
+
+        episode = await provider.adaptor.new_object(item)
+
+        assert isinstance(episode, MAPodcastEpisode)
+        assert episode.is_playable is False
+        # The frontend shows no artwork for an item whose provider mapping isn't available
+        assert all(mapping.available for mapping in episode.provider_mappings)
+
+
+class TestScheduleListing:
+    """Tests for listing a station's schedule for one day."""
+
+    async def test_upcoming_programmes_each_have_their_own_row(
+        self, provider: BBCSoundsProvider
+    ) -> None:
+        """Test a programme broadcast twice tomorrow gets two rows, each with its own id."""
+        london = ZoneInfo("Europe/London")
+        tomorrow = datetime.now(tz=london).date() + timedelta(days=1)
+        morning = datetime.combine(tomorrow, time(6), tzinfo=london)
+        evening = datetime.combine(tomorrow, time(18), tzinfo=london)
+        programmes = [
+            _schedule_item(start, start + timedelta(hours=3)) for start in (morning, evening)
+        ]
+        for programme in programmes:
+            programme.image_url = IMAGE_URL
+        provider.client.schedules.get_schedule.return_value = Schedule(  # type: ignore[attr-defined]
+            id="schedule", sub_items=programmes
+        )
+
+        rows = await provider.browse_manager.browse(
+            f"{provider.instance_id}://schedules/bbc_radio_one/{tomorrow}"
+        )
+
+        assert [LiveProgrammeId.parse(row.item_id) for row in rows] == [
+            LiveProgrammeId(
+                "bbc_radio_one",
+                "m0031hzl",
+                int(start.timestamp()),
+                int((start + timedelta(hours=3)).timestamp()),
+            )
+            for start in (morning, evening)
+        ]
+        assert [row.name for row in rows] == [
+            f"«Not yet available» {start} Radio 1 Breakfast • Guest host"
+            for start in ("06:00", "18:00")
+        ]
+        assert not any(row.is_playable for row in rows)
+        assert [row.image.path if row.image else None for row in rows] == [IMAGE_URL, IMAGE_URL]
 
 
 class TestLiveProgrammeStreamDetails:
     """Tests for getting the stream of a programme on air now."""
+
+    async def test_programme_that_has_not_started_is_not_streamed(
+        self, provider: BBCSoundsProvider
+    ) -> None:
+        """Test a programme opened from the schedule before it starts can't be played."""
+        now = int(datetime.now(tz=UTC).timestamp())
+        programme_id = LiveProgrammeId("bbc_radio_one", "m0031hzl", now + 3600, now + 7200)
+
+        with pytest.raises(UnplayableMediaError, match="hasn't started"):
+            await provider.get_stream_details(programme_id.item_id, MediaType.PODCAST_EPISODE)
+
+        provider.client.stations.get_station.assert_not_called()  # type: ignore[attr-defined]
 
     async def test_on_air_programme_streams_from_the_rewind_window(
         self, provider: BBCSoundsProvider, monkeypatch: pytest.MonkeyPatch

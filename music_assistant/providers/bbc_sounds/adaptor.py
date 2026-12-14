@@ -508,6 +508,10 @@ class PodcastConverter(BaseConverter):
 class LiveProgrammeConverter(BaseConverter):
     """Converts a programme that is on air now into an episode played from the live stream."""
 
+    # The title marks the programme as on air, and the episode plays from the live stream
+    title_parts = TitleParts.LIVE
+    playable = True
+
     def can_convert(self, source_obj: Any) -> bool:
         """Check if this is a scheduled programme that is on air now."""
         if self.context.force_type not in (None, MAPodcastEpisode):
@@ -542,7 +546,7 @@ class LiveProgrammeConverter(BaseConverter):
             )
         return MAPodcastEpisode(
             item_id=programme_id.item_id,
-            name=programme_title(source_obj, TitleParts.LIVE),
+            name=programme_title(source_obj, self.title_parts),
             provider=self.context.provider.instance_id,
             duration=programme_id.duration,
             metadata=ImageProvider.create_metadata_with_image(
@@ -553,6 +557,7 @@ class LiveProgrammeConverter(BaseConverter):
             podcast=podcast,
             provider_mappings={self._create_provider_mapping(programme_id.item_id)},
             position=0,
+            is_playable=self.playable,
         )
 
     def _programme_id(self, item: ScheduleItem | RadioShow) -> LiveProgrammeId | None:
@@ -569,12 +574,33 @@ class LiveProgrammeConverter(BaseConverter):
         )
 
 
+class ScheduledProgrammeConverter(LiveProgrammeConverter):
+    """
+    Converts a programme in a schedule that isn't on air into an episode that can't be played.
+
+    A schedule gives a programme that hasn't started as a ScheduleItem, and one that has
+    ended until its on-demand version is available. Each gets the id it has while on air,
+    which is different for each broadcast. Its provider mapping stays available, as the
+    frontend shows no artwork for an item that isn't, so opening it shows its episode page.
+    """
+
+    title_parts = TitleParts.SCHEDULE_NOT_YET_AVAILABLE
+    playable = False
+
+    def can_convert(self, source_obj: Any) -> bool:
+        """Check if this is a scheduled programme that isn't on air now."""
+        return (
+            self.context.force_type is None
+            and isinstance(source_obj, ScheduleItem)
+            and self._programme_id(source_obj) is not None
+            and not source_obj.is_live
+        )
+
+
 class BrowseConverter(BaseConverter):
     """Converts browsable objects like menus, categories, collections."""
 
-    ConvertableTypes = (
-        MenuItem | Category | Collection | Schedule | RecommendedMenuItem | Playlist | ScheduleItem
-    )
+    ConvertableTypes = MenuItem | Category | Collection | Schedule | RecommendedMenuItem | Playlist
     OutputTypes = BrowseFolder | RecommendationFolder
 
     def can_convert(self, source_obj: Any) -> bool:
@@ -597,8 +623,6 @@ class BrowseConverter(BaseConverter):
             return self._convert_category_or_collection(source_obj)
         if isinstance(source_obj, Schedule):
             return self._convert_schedule(source_obj)
-        if isinstance(source_obj, ScheduleItem):
-            return self._convert_schedule_item(source_obj)
         if isinstance(source_obj, RecommendedMenuItem):
             return await self._convert_recommended_item(source_obj)
         self.logger.error(
@@ -671,20 +695,6 @@ class BrowseConverter(BaseConverter):
             path=self._build_path("schedule"),
         )
 
-    def _convert_schedule_item(self, schedule_item: ScheduleItem) -> BrowseFolder:
-        """Convert ScheduleItem to BrowseFolder."""
-        return BrowseFolder(
-            item_id="",
-            name=programme_title(schedule_item, self.context.title_parts),
-            provider=self.context.provider.instance_id,
-            path="/".join(self.context.path_parts) if self.context.path_parts else "",
-            image=ImageProvider.create_image(
-                url=schedule_item.image_url, provider=self.context.provider.instance_id
-            )
-            if schedule_item.image_url
-            else None,
-        )
-
     async def _convert_recommended_item(self, item: RecommendedMenuItem) -> RecommendationFolder:
         """Convert RecommendedMenuItem to RecommendationFolder."""
         if not item or not item.sub_items or not item.title:
@@ -729,6 +739,9 @@ class Adaptor:
         :param programme: The programme from a station schedule.
         """
         context = self._create_context(force_type=MAPodcastEpisode)
+        # A programme that is neither on air nor over hasn't started, so can't be played yet
+        if not (programme.is_live or programme.has_already_aired):
+            return await ScheduledProgrammeConverter(context).convert(programme)
         return await LiveProgrammeConverter(context).convert(programme)
 
     async def new_streamable_object(self, source_obj: SoundsTypes | None) -> StreamDetails | None:
@@ -814,6 +827,7 @@ class Adaptor:
         converters: list[BaseConverter] = [
             StationConverter(context),
             LiveProgrammeConverter(context),
+            ScheduledProgrammeConverter(context),
             PodcastConverter(context),
             BrowseConverter(context),
         ]

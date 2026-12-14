@@ -20,6 +20,7 @@ from music_assistant_models.enums import (
 from music_assistant_models.errors import (
     MediaNotFoundError,
     MusicAssistantError,
+    UnplayableMediaError,
 )
 from music_assistant_models.media_items import (
     AudioFormat,
@@ -190,6 +191,9 @@ class StreamManager:
 
     async def _live_programme_stream_details(self, programme_id: LiveProgrammeId) -> StreamDetails:
         """Get stream details for a programme on air now, played from the live rewind window."""
+        if datetime.utc_timestamp() < programme_id.start:
+            # The live stream would play whatever is on air now instead
+            raise UnplayableMediaError(f"{programme_id.pid} hasn't started yet")
         if datetime.utc_timestamp() >= programme_id.end:
             # once the programme is over its on-demand version is usually available
             try:

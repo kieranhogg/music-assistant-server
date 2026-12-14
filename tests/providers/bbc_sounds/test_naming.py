@@ -200,6 +200,12 @@ class TestDisplayNames:
             pytest.param(ON_AIR, TitleParts.SCHEDULE, CATCH_UP, id="catch-up:SCHEDULE"),
             pytest.param(ON_AIR, TitleParts.LIVE, f"«LIVE» {CATCH_UP}", id="catch-up-on-air:LIVE"),
             pytest.param(
+                ON_AIR,
+                TitleParts.SCHEDULE_NOT_YET_AVAILABLE,
+                f"«Not yet available» {CATCH_UP}",
+                id="schedule-not-yet-available:SCHEDULE_NOT_YET_AVAILABLE",
+            ),
+            pytest.param(
                 SEASONAL,
                 TitleParts.PODCAST,
                 "Chasing Mr Sunshine • 1. Mr Sunshine and Sean from Accounts: A billion-pound "

@@ -28,6 +28,7 @@ UNKNOWN_TITLE = "Unknown programme"
 UNKNOWN_STATION = "Unknown station"
 LIVE_MARKER = "«LIVE»"
 REWOUND_MARKER = "«Rewound»"
+NOT_YET_AVAILABLE_MARKER = "«Not yet available»"
 UNPREFIXED_STATIONS = frozenset({"CBeebies Radio"})
 TITLE_END_PUNCTUATION = ("!", "?", ".", ":")
 # Networks that name no station, e.g. the BBC News website's clips, which every other
@@ -59,6 +60,7 @@ class TitleParts(Flag):
 
     ON_AIR = auto()
     ON_AIR_REWIND = auto()
+    NOT_YET_AVAILABLE = auto()
     START = auto()
     # The programme or podcast, e.g. Today or Intrigue
     BRAND = auto()
@@ -83,6 +85,9 @@ class TitleParts(Flag):
     PLAYLIST = BRAND | EPISODE
     # A programme on air now, in the catch-up folder and the queue
     LIVE = ON_AIR | SCHEDULE
+    # A programme in a schedule that can't be played, as it hasn't started, or has ended
+    # and its on-demand version isn't available yet
+    SCHEDULE_NOT_YET_AVAILABLE = NOT_YET_AVAILABLE | SCHEDULE
     # Now playing between tracks, where the programme is on now so needs no time
     STATION = BRAND | EPISODE | SYNOPSIS
     # Now playing a programme played from live rewind, at the live edge
@@ -145,6 +150,8 @@ def programme_title(item: PlayableItem, parts: TitleParts = TitleParts.LISTING) 
         title = f"{LIVE_MARKER} {title}"
     if TitleParts.ON_AIR_REWIND in parts:
         title = f"{REWOUND_MARKER} {title}"
+    if TitleParts.NOT_YET_AVAILABLE in parts:
+        title = f"{NOT_YET_AVAILABLE_MARKER} {title}"
     if TitleParts.SYNOPSIS in parts and item.synopses and item.synopses.short:
         # A title that ends in its own punctuation, e.g. "Up Against The Clock!", needs no colon
         separator = " " if title.endswith(TITLE_END_PUNCTUATION) else ": "
